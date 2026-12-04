@@ -43,6 +43,8 @@ HTTP_USER_AGENT = (
 )
 HTTP_TIMEOUT_SECONDS = 20
 HTTP_RETRY_ATTEMPTS = 3
+HTTP_RATE_LIMIT_RETRIES = 6
+_detail_delay = [0.8, 1.8]
 
 def _create_driver():
     options = uc.ChromeOptions()
@@ -80,14 +82,63 @@ def _get_source_fields(link):
     }
 
 
+def _retry_after_seconds(response):
+    raw = (response.headers.get('Retry-After') or '').strip()
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return None
+
+
+def _slow_down():
+    low, high = _detail_delay
+    _detail_delay[0] = min(8.0, max(2.0, low * 1.5))
+    _detail_delay[1] = min(12.0, max(_detail_delay[0] + 1.0, high * 1.5))
+    print(f"Slowing detail requests to {_detail_delay[0]:.1f}-{_detail_delay[1]:.1f}s")
+
+
+def _sleep_between_details():
+    time.sleep(random.uniform(_detail_delay[0], _detail_delay[1]))
+
+
 def _fetch_html_with_retries(client, url, retries=HTTP_RETRY_ATTEMPTS):
-    for attempt in range(1, retries + 1):
+    attempt = 0
+    rate_limit_attempt = 0
+    while True:
         try:
             response = client.get(url)
             response.raise_for_status()
             return response.text
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 429:
+                attempt += 1
+                if attempt >= retries:
+                    raise
+                delay = min(5, attempt)
+                print(f"HTTP fetch failed for {url} (attempt {attempt}/{retries}): {e}")
+                time.sleep(delay)
+                continue
+
+            rate_limit_attempt += 1
+            if rate_limit_attempt > HTTP_RATE_LIMIT_RETRIES:
+                raise
+            delay = _retry_after_seconds(e.response)
+            if delay is None:
+                delay = min(60, 8 * (2 ** (rate_limit_attempt - 1)))
+            delay += random.uniform(0.5, 1.5)
+            if rate_limit_attempt == 1:
+                _slow_down()
+            print(
+                f"Rate limited for {url} "
+                f"(attempt {rate_limit_attempt}/{HTTP_RATE_LIMIT_RETRIES}), "
+                f"waiting {delay:.1f}s"
+            )
+            time.sleep(delay)
         except Exception as e:
-            if attempt == retries:
+            attempt += 1
+            if attempt >= retries:
                 raise
             delay = min(5, attempt)
             print(f"HTTP fetch failed for {url} (attempt {attempt}/{retries}): {e}")
@@ -345,7 +396,7 @@ def extract_rent_http(db):
                 try:
                     extract_details_http(db, client, link)
                     processed_count += 1
-                    time.sleep(random.uniform(0.8, 1.8))
+                    _sleep_between_details()
                 except Exception as e:
                     print(f"Error extracting details for {link}: {e}")
 
