@@ -1,16 +1,18 @@
-import time
 from datetime import datetime
 from selenium.webdriver.common.by import By
 from models.prop import Prop
 from reviewers.monitor import extract_monitor_snapshot, build_monitor_update
+from reviewers.rate_limit import is_rate_limited, load_page, skip_rate_limited
 
 sign_message = ['樓盤已過期', '此樓盤已被隱藏']
 
 def review(db, driver, prop):
     try:
-        driver.get(prop['source_url'])
+        load_page(driver, prop['source_url'])
+        if is_rate_limited(driver):
+            skip_rate_limited(db, prop)
+            return
 
-        time.sleep(1) 
         current_url = driver.current_url
         still_accessible = False
         if current_url == prop['source_url'] or current_url == prop['source_url'] + "/":

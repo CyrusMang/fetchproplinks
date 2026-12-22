@@ -1,14 +1,17 @@
-import requests
 import time
 from datetime import datetime
 from selenium.webdriver.common.by import By
 from models.prop import Prop
 from reviewers.monitor import extract_monitor_snapshot, build_monitor_update
+from reviewers.rate_limit import fetch, skip_rate_limited
 
 # sign_message = '有關資料可能已被移除或隱藏'
 
 def review(db, driver, prop):
-    response = requests.get(prop['source_url'], allow_redirects=False, timeout=15)
+    response = fetch(prop['source_url'])
+    if response.status_code == 429:
+        skip_rate_limited(db, prop)
+        return
     if response.status_code != 200:
         Prop(db, prop).archive()
         print(f"Archived place {prop['source_id']} due to inaccessible URL.")
