@@ -88,20 +88,37 @@ def sanitize_property(property_data):
     }
 
 
+HOMEABLE_SOURCE_CHANNEL = "Homeable"
+
+
+def allows_summary_without_photos(property_data):
+    """Homeable listings may be summarised from listing data alone.
+
+    Scraped channels keep the photo requirement.
+    """
+    return property_data.get("source_channel") == HOMEABLE_SOURCE_CHANNEL
+
+
 def create_summary_prompt(property_payload, photo_payloads):
     input_payload = {
         "property_data": property_payload,
         "photo_analyses": photo_payloads,
     }
+    user_content = (
+        "Generate one complete property summary JSON for this listing data:\n"
+        f"{json.dumps(input_payload, ensure_ascii=False)}"
+    )
+    if not photo_payloads:
+        user_content += (
+            "\n\nNo analysed photos are available. "
+            "Write the summary from property_data only. "
+            "Do not invent photo observations. "
+            'Set photo_insights.overall_condition to "No photos available" '
+            "and set cleanliness_comment and brightness_comment to null."
+        )
     return [
         {"role": "system", "content": create_system_prompt()},
-        {
-            "role": "user",
-            "content": (
-                "Generate one complete property summary JSON for this listing data:\n"
-                f"{json.dumps(input_payload, ensure_ascii=False)}"
-            ),
-        },
+        {"role": "user", "content": user_content},
     ]
 
 
@@ -208,6 +225,30 @@ def finish_property(collection, source_id, worker_id, status, summary=None, erro
     )
 
 
+def summarize_claimed_property(llm_client, model, collection, photo_collection, property_data, worker_id):
+    source_id = property_data.get("source_id", "unknown")
+    photo_payloads = get_photo_payloads(photo_collection, source_id)
+    if not photo_payloads and not allows_summary_without_photos(property_data):
+        raise ValueError("No eligible analyzed photos found")
+    summary = generate_summary(llm_client, model, property_data, photo_payloads)
+    finish_property(collection, source_id, worker_id, "summary_ready", summary=summary)
+    print(f"Updated summary for {source_id}.")
+    return summary
+
+
+def handle_claimed_property(llm_client, model, collection, photo_collection, property_data, worker_id):
+    source_id = property_data.get("source_id", "unknown")
+    try:
+        summarize_claimed_property(
+            llm_client, model, collection, photo_collection, property_data, worker_id
+        )
+        return True
+    except Exception as error:
+        finish_property(collection, source_id, worker_id, "summary_failed", error=error)
+        print(f"Error processing summary for {source_id}: {error}")
+        return False
+
+
 def main():
     if not MONGODB_CONNECTION_STRING:
         raise RuntimeError("Missing MONGODB_CONNECTION_STRING in environment.")
@@ -228,19 +269,12 @@ def main():
                 print("No unclaimed properties found.")
                 break
 
-            source_id = property_data.get("source_id", "unknown")
-            try:
-                photo_payloads = get_photo_payloads(photo_collection, source_id)
-                if not photo_payloads:
-                    raise ValueError("No eligible analyzed photos found")
-                summary = generate_summary(llm_client, model, property_data, photo_payloads)
-                finish_property(collection, source_id, worker_id, "summary_ready", summary=summary)
+            if handle_claimed_property(
+                llm_client, model, collection, photo_collection, property_data, worker_id
+            ):
                 processed_count += 1
-                print(f"Updated summary for {source_id}.")
-            except Exception as error:
-                finish_property(collection, source_id, worker_id, "summary_failed", error=error)
+            else:
                 failed_count += 1
-                print(f"Error processing summary for {source_id}: {error}")
     finally:
         mongo_client.close()
 

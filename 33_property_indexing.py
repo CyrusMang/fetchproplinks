@@ -30,6 +30,13 @@ openai_client = AzureOpenAI(
 )
 embedding_model = "text-embedding-3-large"
 
+# Rows the indexer claims. source_channel is not part of the filter.
+PROPERTIES_TO_INDEX_QUERY = {
+    "v1_summary_data": {"$exists": True},
+    "summary_status": "summary_ready",
+    "property_embedding": {"$exists": False},
+}
+
 
 def acquire_lock(lock_file_path):
     os.makedirs(os.path.dirname(lock_file_path), exist_ok=True)
@@ -238,13 +245,7 @@ def main():
     prop_collection = db["props"]
 
     # Find properties with ready summaries that haven't been indexed yet
-    props = prop_collection.find(
-        {
-            "v1_summary_data": {"$exists": True},
-            "summary_status": "summary_ready",
-            "property_embedding": {"$exists": False},
-        }
-    ).sort("created_at", -1).limit(batch_size)
+    props = prop_collection.find(PROPERTIES_TO_INDEX_QUERY).sort("created_at", -1).limit(batch_size)
 
     processed = 0
     skipped = 0
